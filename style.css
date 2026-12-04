@@ -537,6 +537,23 @@ main {
 }
 .dist-bar.win { background: var(--ok); }
 
+/* all-time rank chart: you vs. everyone, under the guess distribution */
+.rank-chart:not(:empty) { margin-top: 18px; }
+.rank-headline { margin: 6px 0 8px; font-size: 0.9rem; }
+.rank-headline strong { color: var(--accent); }
+.rank-legend { display: flex; flex-wrap: wrap; gap: 14px; margin-bottom: 8px; font-size: 0.75rem; color: var(--text-dim); }
+.rank-key { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; }
+.rank-row { display: flex; align-items: center; gap: 8px; padding: 3px 6px; border: 1px solid transparent; border-radius: 6px; font-family: monospace; }
+.rank-row.today { border-color: var(--accent); background: rgba(255, 215, 0, 0.08); }
+.rank-label { width: 10px; }
+.rank-bars { flex: 1; display: flex; flex-direction: column; gap: 2px; }
+.rank-line { display: flex; align-items: center; gap: 6px; }
+.rank-bar { height: 8px; min-width: 2px; border-radius: 3px; }
+.rank-bar.you, .rank-key.you { background: var(--accent); }
+.rank-bar.all, .rank-key.all { background: var(--text-dim); }
+.rank-pct { font-size: 0.7rem; color: var(--text-dim); line-height: 1; }
+.rank-note { margin: 6px 0 0; font-size: 0.72rem; color: var(--text-dim); }
+
 .settings-row {
   display: flex;
   align-items: center;

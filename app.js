@@ -6,9 +6,9 @@ const MAX_RGB_DIST = Math.sqrt(3 * 255 * 255);
 // rather than shipping a dead "#" href.
 const THANKS_URL = "https://buy.stripe.com/dRm14nff5da9bJndS6cAo09";
 
-// Cloudflare Worker + D1 backing the "beats X% of yesterday's players"
-// line -- the one piece of shared (non-localStorage) state in this whole
-// project. See project memory for the Worker source/setup steps.
+// Cloudflare Worker + D1 backing the "beats X%" line and the all-time rank
+// chart -- the one piece of shared (non-localStorage) state in this whole
+// project. Worker source: worker/stats-api.js.
 const STATS_API = "https://hexle-stats-api.clamb9289.workers.dev";
 
 const LS_KEYS = {
@@ -190,14 +190,11 @@ function yesterdayDateKey(date) {
 
 // Timed out rather than awaited indefinitely -- a slow/unreachable Worker
 // should still let the result modal open promptly, just without this line.
-async function fetchYesterdayDistribution(mode) {
+async function fetchDistribution(path) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 2500);
   try {
-    const res = await fetch(
-      `${STATS_API}/distribution?date=${yesterdayDateKey(today)}&mode=${mode}`,
-      { signal: controller.signal }
-    );
+    const res = await fetch(`${STATS_API}${path}`, { signal: controller.signal });
     if (!res.ok) return null;
     const data = await res.json();
     return data.distribution || null;
@@ -208,9 +205,25 @@ async function fetchYesterdayDistribution(mode) {
   }
 }
 
-// % of yesterday's finishers who did WORSE than this result (more guesses,
-// or lost). Only meaningful once there's real data -- null with no games
-// yesterday rather than a misleading number.
+function fetchYesterdayDistribution(mode) {
+  return fetchDistribution(`/distribution?date=${yesterdayDateKey(today)}&mode=${mode}`);
+}
+
+// One request per mode per page load, shared by the result line and the rank
+// chart. A failure isn't cached, so the next modal gets another try.
+const allTimeRequests = {};
+function fetchAllTimeDistribution(mode) {
+  if (!allTimeRequests[mode]) {
+    allTimeRequests[mode] = fetchDistribution(`/alltime?mode=${mode}`).then((dist) => {
+      if (!dist) delete allTimeRequests[mode];
+      return dist;
+    });
+  }
+  return allTimeRequests[mode];
+}
+
+// % of finishers who did WORSE than this result (more guesses, or lost).
+// Null with no games to compare against rather than a misleading number.
 const RESULT_RANK = ["1", "2", "3", "4", "5", "lose"]; // best to worst
 function computePercentile(distribution, result) {
   if (!distribution) return null;
@@ -224,16 +237,82 @@ function computePercentile(distribution, result) {
 // A loss can't "beat" anyone (nothing ranks worse than losing), so it gets
 // a softer, still-honest framing: how many others also didn't crack it,
 // rather than a discouraging "beats 0%".
-function buildPercentileLine(distribution, attempt) {
+function buildPercentileLine(distribution, attempt, group) {
   if (!distribution) return null;
   const total = Object.values(distribution).reduce((a, b) => a + b, 0);
   if (total === 0) return null;
   if (attempt.won) {
     const pct = computePercentile(distribution, String(attempt.guesses.length));
-    return `🏆 Beats ${pct}% of yesterday's ${modeConfig.label} players!`;
+    return `🏆 Beats ${pct}% of ${group}!`;
   }
   const loseShare = Math.round(((distribution.lose || 0) / total) * 100);
-  return `You're not alone — ${loseShare}% of yesterday's ${modeConfig.label} players didn't crack it either.`;
+  return `You're not alone — ${loseShare}% of ${group} didn't crack it either.`;
+}
+
+// All-time is the real comparison (a single day is only a handful of games).
+// Yesterday is the fallback if the all-time endpoint isn't answering.
+async function fetchPercentileLine(attempt) {
+  const allTime = await fetchAllTimeDistribution(mode);
+  if (allTime) return buildPercentileLine(allTime, attempt, `all ${modeConfig.label} games ever played`);
+  const yesterday = await fetchYesterdayDistribution(mode);
+  return buildPercentileLine(yesterday, attempt, `yesterday's ${modeConfig.label} players`);
+}
+
+// ---------- rank chart ----------
+const MIN_GAMES_FOR_CHART = 20;
+
+// Paired bars per result: this browser's own history vs. every game ever
+// finished in that mode, both as percentages so they're comparable.
+function rankChartHTML(everyone, stats, modeLabel, todayResult) {
+  const total = Object.values(everyone).reduce((a, b) => a + b, 0);
+  if (total < MIN_GAMES_FOR_CHART) return "";
+  const mine = stats.distribution;
+  const myTotal = RESULT_RANK.reduce((sum, r) => sum + (mine[r] || 0), 0);
+
+  const rows = RESULT_RANK.map((r) => ({
+    result: r,
+    label: r === "lose" ? "X" : r,
+    you: myTotal ? (mine[r] || 0) / myTotal : 0,
+    all: (everyone[r] || 0) / total
+  }));
+  const peak = Math.max(0.01, ...rows.flatMap((row) => [row.you, row.all]));
+  const line = (kind, share) => `
+    <div class="rank-line">
+      <div class="rank-bar ${kind}" style="width:calc((100% - 42px) * ${(share / peak).toFixed(3)})"></div>
+      <span class="rank-pct">${Math.round(share * 100)}%</span>
+    </div>`;
+
+  let headline = `Finish a ${modeLabel} puzzle to see how you rank`;
+  if (myTotal) {
+    const average = RESULT_RANK.reduce((sum, r) => sum + (mine[r] || 0) * computePercentile(everyone, r), 0) / myTotal;
+    headline = `Your average game beats <strong>${Math.round(average)}%</strong> of all ${modeLabel} games`;
+  }
+
+  return `
+    <div class="dist-title">How you rank — all time</div>
+    <p class="rank-headline">${headline}</p>
+    <div class="rank-legend">
+      ${myTotal ? `<span><i class="rank-key you"></i>You</span>` : ""}
+      <span><i class="rank-key all"></i>Everyone (${total.toLocaleString("en-US")} games)</span>
+    </div>
+    ${rows.map((row) => `
+      <div class="rank-row${row.result === todayResult ? " today" : ""}">
+        <span class="rank-label">${row.label}</span>
+        <div class="rank-bars">${myTotal ? line("you", row.you) : ""}${line("all", row.all)}</div>
+      </div>`).join("")}
+    ${todayResult ? `<p class="rank-note">Highlighted row is today's result</p>` : ""}
+  `;
+}
+
+// Charts render as empty placeholders and fill in once the data arrives; if
+// it never does, the modal simply has no chart.
+function fillRankCharts(root) {
+  root.querySelectorAll(".rank-chart").forEach(async (el) => {
+    const chartMode = el.dataset.mode;
+    const everyone = await fetchAllTimeDistribution(chartMode);
+    if (!everyone || !el.isConnected) return;
+    el.innerHTML = rankChartHTML(everyone, getStats(chartMode), MODES[chartMode].label, el.dataset.today);
+  });
 }
 
 // ---------- game state ----------
@@ -837,11 +916,9 @@ function onGuess(color) {
       saveDayState(mode, dateKey, dayState);
       if (attempt.won) launchConfetti(isNewBest); // bigger pop for a new personal-best streak
       // percentile line is official-only and never blocks showing the
-      // modal for long -- fetchYesterdayDistribution times out on its own
+      // modal for long -- its fetches time out on their own
       if (dayState.currentAttempt === 0) {
-        fetchYesterdayDistribution(mode).then((dist) => {
-          showResultModal(stats, buildPercentileLine(dist, attempt));
-        });
+        fetchPercentileLine(attempt).then((line) => showResultModal(stats, line));
       } else {
         showResultModal(stats, null);
       }
@@ -859,6 +936,7 @@ function openModal(html) {
   modal.innerHTML = html;
   modalBackdrop.classList.remove("hidden");
   modal.querySelectorAll("[data-close]").forEach((b) => b.addEventListener("click", closeModal));
+  fillRankCharts(modal);
 }
 function closeModal() {
   modalBackdrop.classList.add("hidden");
@@ -962,7 +1040,7 @@ function showResultModal(stats, percentileLine = null) {
     ${percentileHTML}
     ${actionsHTML}
     ${modeCTA}
-    ${statsBodyHTML(stats)}
+    ${statsBodyHTML(stats, modeConfig, mode, isOfficial ? (attempt.won ? String(attempt.guesses.length) : "lose") : "")}
     ${THANKS_URL ? `<p class="thanks-row">${thanksLinkHTML()}</p>` : ""}
     <div class="close-row"><button class="primary" data-close>Close</button></div>
   `);
@@ -997,7 +1075,7 @@ function showResultModal(stats, percentileLine = null) {
   });
 }
 
-function statsBodyHTML(stats, modeCfg = modeConfig) {
+function statsBodyHTML(stats, modeCfg = modeConfig, modeKey = mode, todayResult = "") {
   const winPct = stats.played ? Math.round((stats.wins / stats.played) * 100) : 0;
   const maxCount = Math.max(1, ...Object.values(stats.distribution));
   // show rows for this mode's attempts count, but never hide real history —
@@ -1031,6 +1109,7 @@ function statsBodyHTML(stats, modeCfg = modeConfig) {
     </div>
     <div class="dist-title">Guess distribution</div>
     ${distHTML}
+    <div class="rank-chart" data-mode="${modeKey}" data-today="${todayResult}"></div>
   `;
 }
 
@@ -1040,7 +1119,7 @@ document.getElementById("stats-btn").addEventListener("click", () => {
   const sections = Object.keys(MODES).map((m) => `
     <div class="stats-mode-block">
       <h3 class="stats-mode-heading">${MODES[m].label}${m === mode ? " (current)" : ""}</h3>
-      ${statsBodyHTML(getStats(m), MODES[m])}
+      ${statsBodyHTML(getStats(m), MODES[m], m)}
     </div>
   `).join("");
   openModal(`
