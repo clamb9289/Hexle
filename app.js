@@ -282,7 +282,7 @@ function rankChartHTML(everyone, stats, modeLabel, todayResult) {
       <span class="rank-pct">${Math.round(share * 100)}%</span>
     </div>`;
 
-  let headline = `Finish a ${modeLabel} puzzle to see how you rank`;
+  let headline = `Finish a puzzle in ${modeLabel} mode to see how you rank`;
   if (myTotal) {
     const average = RESULT_RANK.reduce((sum, r) => sum + (mine[r] || 0) * computePercentile(everyone, r), 0) / myTotal;
     headline = `Your average game beats <strong>${Math.round(average)}%</strong> of all ${modeLabel} games`;
